@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#f4efe0"/>
+  <g transform="translate(256 256)">
+    <!-- six daffodil petals -->
+    <g fill="#ffd23f" stroke="#e6ad1c" stroke-width="6">
+      <ellipse cx="0" cy="-120" rx="46" ry="86"/>
+      <ellipse cx="0" cy="-120" rx="46" ry="86" transform="rotate(60)"/>
+      <ellipse cx="0" cy="-120" rx="46" ry="86" transform="rotate(120)"/>
+      <ellipse cx="0" cy="-120" rx="46" ry="86" transform="rotate(180)"/>
+      <ellipse cx="0" cy="-120" rx="46" ry="86" transform="rotate(240)"/>
+      <ellipse cx="0" cy="-120" rx="46" ry="86" transform="rotate(300)"/>
+    </g>
+    <!-- trumpet corona -->
+    <circle cx="0" cy="0" r="72" fill="#f4a01f" stroke="#e6ad1c" stroke-width="6"/>
+    <circle cx="0" cy="0" r="46" fill="#ffbe45"/>
+  </g>
+</svg>

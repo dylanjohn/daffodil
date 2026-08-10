@@ -1,0 +1,24 @@
+{
+  "name": "Daffodil",
+  "short_name": "Daffodil",
+  "description": "A tiny local markdown notes app.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4efe0",
+  "theme_color": "#f4efe0",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}

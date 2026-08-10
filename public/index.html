@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Daffodil</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#f4efe0" />
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/icon.svg" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar">
+        <div class="sidebar-head">
+          <span class="brand"><span class="brand-flower">❀</span> Daffodil</span>
+          <div class="sidebar-actions">
+            <button id="new-note" title="New note" aria-label="New note">+ Note</button>
+            <button id="new-folder" title="New folder" aria-label="New folder">+ Folder</button>
+          </div>
+        </div>
+        <nav id="tree" aria-label="Notes"></nav>
+      </aside>
+
+      <main id="main">
+        <header id="bar">
+          <span class="bar-left">
+            <button id="toggle-sidebar" class="icon-btn" type="button"
+                    title="Toggle sidebar (⌘B)" aria-label="Toggle sidebar">☰</button>
+            <span id="current-path" class="current-path">No note open</span>
+          </span>
+          <span class="bar-right">
+            <span id="status" class="status" aria-live="polite"></span>
+            <button id="lock-btn" class="lock-btn" type="button" hidden></button>
+            <button id="settings-btn" class="icon-btn" type="button"
+                    title="Choose vault folder" aria-label="Settings">⚙</button>
+          </span>
+        </header>
+        <section id="workspace">
+          <div id="editor" class="editor-host"></div>
+          <p id="empty-state" class="empty-state">Select a note, or create one to start writing.</p>
+        </section>
+      </main>
+    </div>
+
+    <script src="/app.js"></script>
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js').catch(() => {
+            /* PWA install is a nicety; ignore registration failures */
+          });
+        });
+      }
+    </script>
+  </body>
+</html>

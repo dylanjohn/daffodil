@@ -1,0 +1,462 @@
+import { EditorState, Compartment } from '@codemirror/state';
+import {
+  EditorView,
+  keymap,
+  drawSelection,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+} from '@codemirror/view';
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { livePreview } from './livePreview';
+import { isLocked, setLocked, fetchLockEnabled, verifyPassword } from './lock';
+import { promptPassword } from './modal';
+
+interface FileNode {
+  type: 'file';
+  name: string;
+  path: string;
+}
+interface FolderNode {
+  type: 'folder';
+  name: string;
+  path: string;
+  children: TreeNode[];
+}
+type TreeNode = FileNode | FolderNode;
+
+const treeEl = document.getElementById('tree') as HTMLElement;
+const editorHost = document.getElementById('editor') as HTMLElement;
+const emptyStateEl = document.getElementById('empty-state') as HTMLElement;
+const currentPathEl = document.getElementById('current-path') as HTMLElement;
+const statusEl = document.getElementById('status') as HTMLElement;
+const lockBtn = document.getElementById('lock-btn') as HTMLButtonElement;
+const appEl = document.getElementById('app') as HTMLElement;
+const toggleSidebarBtn = document.getElementById('toggle-sidebar') as HTMLButtonElement;
+const settingsBtn = document.getElementById('settings-btn') as HTMLButtonElement;
+
+let currentPath: string | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+const collapsed = new Set<string>(); // folder paths the user has collapsed
+
+// Locking is a local working aid: `lockEnabled` mirrors whether a workspace
+// password is set in .env, and `sessionUnlocked` remembers that we've entered
+// it once this session (so locked notes open freely until reload).
+let lockEnabled = false;
+let sessionUnlocked = false;
+
+// --- Zen mode (sidebar toggle) --------------------------------------------
+const ZEN_KEY = 'daffodil:sidebar-hidden';
+
+function applySidebarState(hidden: boolean): void {
+  appEl.classList.toggle('sidebar-hidden', hidden);
+  toggleSidebarBtn.setAttribute('aria-pressed', String(hidden));
+}
+
+function toggleSidebar(): void {
+  const hidden = !appEl.classList.contains('sidebar-hidden');
+  applySidebarState(hidden);
+  try {
+    localStorage.setItem(ZEN_KEY, hidden ? '1' : '0');
+  } catch {
+    /* best-effort */
+  }
+  view.focus(); // keep writing without a click
+}
+
+toggleSidebarBtn.addEventListener('click', toggleSidebar);
+
+// --- Status line ----------------------------------------------------------
+function setStatus(msg: string, saved = false): void {
+  statusEl.textContent = msg;
+  statusEl.classList.toggle('saved', saved);
+}
+
+// --- Editor (CodeMirror 6) -------------------------------------------------
+// `editable` is compartmentalised so we can flip it without rebuilding state.
+const editableConf = new Compartment();
+
+// iA Writer-style light "notebook" theme: monospace/duospace body on warm
+// paper, generous line-height, a centered column, and a restrained blue accent.
+// Colors come from CSS vars in style.css. Live Preview classes live here too.
+const inkTheme = EditorView.theme(
+  {
+    '&': { height: '100%', color: 'var(--ink)', backgroundColor: 'var(--bg)' },
+    '.cm-scroller': {
+      fontFamily: 'var(--mono)',
+      fontSize: '17px',
+      lineHeight: '1.8',
+      overflowY: 'auto',
+      '-webkit-font-smoothing': 'subpixel-antialiased',
+    },
+    '.cm-content': {
+      padding: '44px 0 64px',
+      caretColor: 'var(--accent)',
+      maxWidth: '48rem',
+      margin: '0 auto',
+    },
+    '.cm-line': { padding: '0 48px' },
+    '&.cm-focused': { outline: 'none' },
+    '.cm-cursor, .cm-dropCursor': { borderLeftColor: 'var(--accent)', borderLeftWidth: '2px' },
+    // iA Writer keeps a calm surface — no active-line highlight.
+    '.cm-activeLine': { backgroundColor: 'transparent' },
+    '&.cm-focused .cm-activeLine': { backgroundColor: 'transparent' },
+    '.cm-selectionBackground, ::selection': { backgroundColor: 'rgba(63, 111, 159, 0.16)' },
+    '&.cm-focused .cm-selectionBackground': { backgroundColor: 'rgba(63, 111, 159, 0.22)' },
+
+    // --- Live Preview: headings (modest, iA-like sizing) ---
+    '.cm-h': { fontWeight: '700', color: 'var(--ink-bright)', lineHeight: '1.35' },
+    '.cm-h1': { fontSize: '1.6em' },
+    '.cm-h2': { fontSize: '1.38em' },
+    '.cm-h3': { fontSize: '1.2em' },
+    '.cm-h4': { fontSize: '1.08em' },
+    '.cm-h5': { fontSize: '1em' },
+    '.cm-h6': { fontSize: '0.92em', color: 'var(--ink-dim)' },
+
+    // --- Live Preview: inline marks ---
+    '.cm-strong': { fontWeight: '700', color: 'var(--ink-bright)' },
+    '.cm-em': { fontStyle: 'italic' },
+    '.cm-strike': { textDecoration: 'line-through', color: 'var(--ink-dim)' },
+    '.cm-inline-code': {
+      fontFamily: 'var(--mono)',
+      fontSize: '0.88em',
+      background: 'var(--panel)',
+      padding: '0.1em 0.35em',
+      borderRadius: '4px',
+      color: 'var(--accent)',
+    },
+    '.cm-link': {
+      color: 'var(--accent)',
+      textDecoration: 'underline',
+      textDecorationColor: 'var(--accent-dim)',
+      cursor: 'pointer',
+    },
+    '.cm-bullet': { color: 'var(--accent)' },
+
+    // --- Live Preview: blocks ---
+    '.cm-blockquote': {
+      borderLeft: '2px solid var(--accent-dim)',
+      color: 'var(--ink-dim)',
+      fontStyle: 'italic',
+      paddingLeft: '1em !important',
+      marginLeft: '20px',
+    },
+    '.cm-codeblock': {
+      fontFamily: 'var(--mono)',
+      fontSize: '0.88em',
+      background: 'var(--panel)',
+      color: 'var(--ink)',
+    },
+    '.cm-hr': {
+      color: 'transparent',
+      position: 'relative',
+    },
+    '.cm-hr::after': {
+      content: '""',
+      position: 'absolute',
+      left: '48px',
+      right: '48px',
+      top: '50%',
+      borderTop: '1px solid var(--border)',
+    },
+  },
+  { dark: false }
+);
+
+function baseExtensions() {
+  return [
+    history(),
+    keymap.of([
+      {
+        key: 'Mod-s',
+        run: () => {
+          if (saveTimer) clearTimeout(saveTimer);
+          void save();
+          return true;
+        },
+      },
+      {
+        key: 'Mod-b',
+        run: () => {
+          toggleSidebar();
+          return true;
+        },
+      },
+      indentWithTab,
+      ...defaultKeymap,
+      ...historyKeymap,
+    ]),
+    markdown({ base: markdownLanguage, codeLanguages: [] }),
+    livePreview,
+    inkTheme,
+    EditorView.lineWrapping,
+    drawSelection(),
+    highlightActiveLine(),
+    highlightActiveLineGutter(),
+    editableConf.of(EditorView.editable.of(false)),
+    EditorView.updateListener.of((update) => {
+      if (update.docChanged) scheduleSave();
+    }),
+  ];
+}
+
+const view = new EditorView({
+  parent: editorHost,
+  state: EditorState.create({ doc: '', extensions: baseExtensions() }),
+});
+
+/** Replace the whole document and reset undo history for the new file. */
+function setDoc(content: string, editable: boolean): void {
+  view.setState(EditorState.create({ doc: content, extensions: baseExtensions() }));
+  view.dispatch({ effects: editableConf.reconfigure(EditorView.editable.of(editable)) });
+  editorHost.classList.toggle('has-file', editable);
+  emptyStateEl.style.display = editable ? 'none' : '';
+}
+
+// --- Tree -----------------------------------------------------------------
+async function loadTree(): Promise<void> {
+  const res = await fetch('/api/tree');
+  if (!res.ok) {
+    // e.g. 409 needsSetup when no vault is selected yet.
+    treeEl.innerHTML = '';
+    if (!currentPath) showSetupNeeded();
+    return;
+  }
+  const nodes = (await res.json()) as TreeNode[];
+  treeEl.innerHTML = '';
+  treeEl.appendChild(renderNodes(nodes, 0));
+}
+
+function renderNodes(nodes: TreeNode[], depth: number): DocumentFragment {
+  const frag = document.createDocumentFragment();
+  for (const node of nodes) {
+    if (node.type === 'folder') {
+      const isCollapsed = collapsed.has(node.path);
+
+      const row = document.createElement('div');
+      row.className = 'tree-item tree-folder' + (isCollapsed ? ' collapsed' : '');
+      row.style.paddingLeft = 8 + depth * 14 + 'px';
+      row.innerHTML =
+        '<span class="twist">▾</span>' +
+        '<span class="glyph">■</span>' +
+        '<span class="label"></span>';
+      (row.querySelector('.label') as HTMLElement).textContent = node.name;
+
+      const children = document.createElement('div');
+      children.className = 'tree-children' + (isCollapsed ? ' collapsed' : '');
+      children.appendChild(renderNodes(node.children, depth + 1));
+
+      row.addEventListener('click', () => {
+        if (collapsed.has(node.path)) collapsed.delete(node.path);
+        else collapsed.add(node.path);
+        row.classList.toggle('collapsed');
+        children.classList.toggle('collapsed');
+      });
+
+      frag.appendChild(row);
+      frag.appendChild(children);
+    } else {
+      const locked = lockEnabled && isLocked(node.path);
+      const row = document.createElement('div');
+      row.className =
+        'tree-item tree-file' +
+        (node.path === currentPath ? ' active' : '') +
+        (locked ? ' locked' : '');
+      row.style.paddingLeft = 8 + depth * 14 + 'px';
+      row.innerHTML =
+        '<span class="glyph">◦</span><span class="label"></span>' +
+        (locked ? '<span class="lock-glyph">🔒</span>' : '');
+      (row.querySelector('.label') as HTMLElement).textContent = node.name.replace(/\.md$/i, '');
+      row.addEventListener('click', () => void openFile(node.path));
+      frag.appendChild(row);
+    }
+  }
+  return frag;
+}
+
+// --- Locking --------------------------------------------------------------
+function updateLockButton(): void {
+  if (!currentPath || !lockEnabled) {
+    lockBtn.hidden = true;
+    return;
+  }
+  lockBtn.hidden = false;
+  const locked = isLocked(currentPath);
+  lockBtn.classList.toggle('is-locked', locked);
+  lockBtn.textContent = locked ? '🔒 Locked' : '🔓 Lock';
+  lockBtn.title = locked
+    ? 'Locked (this browser only). Click to unlock.'
+    : 'Lock this note (this browser only)';
+}
+
+/** Enter the workspace password once per session; returns true if unlocked. */
+async function ensureSessionUnlocked(): Promise<boolean> {
+  if (sessionUnlocked) return true;
+  let error: string | undefined;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const pw = await promptPassword({
+      title: 'Locked note',
+      message: 'Enter the workspace password to open locked notes.',
+      submitLabel: 'Unlock',
+      error,
+    });
+    if (pw === null) return false; // cancelled
+    if (await verifyPassword(pw)) {
+      sessionUnlocked = true;
+      return true;
+    }
+    error = 'Incorrect password. Try again.';
+  }
+  return false;
+}
+
+lockBtn.addEventListener('click', () => void toggleLock());
+
+async function toggleLock(): Promise<void> {
+  if (!currentPath || !lockEnabled) return;
+  // You can only be viewing a note after passing the session gate, so toggling
+  // is a simple flip of this note's local lock flag.
+  setLocked(currentPath, !isLocked(currentPath));
+  updateLockButton();
+  void loadTree(); // reflect the lock glyph in the sidebar
+}
+
+// --- Open / save ----------------------------------------------------------
+async function openFile(relPath: string): Promise<void> {
+  if (currentPath && saveTimer) {
+    clearTimeout(saveTimer);
+    await save(); // flush pending edits before switching
+  }
+
+  if (lockEnabled && isLocked(relPath) && !(await ensureSessionUnlocked())) {
+    return; // still locked — keep the current note open
+  }
+
+  const res = await fetch('/api/file?path=' + encodeURIComponent(relPath));
+  if (!res.ok) {
+    setStatus('Could not open note');
+    return;
+  }
+  const data = (await res.json()) as { path: string; content: string };
+  currentPath = relPath;
+  setDoc(data.content, true);
+  currentPathEl.textContent = relPath;
+  setStatus('');
+  updateLockButton();
+  view.focus();
+  loadTree(); // refresh so the active file is highlighted
+}
+
+async function save(): Promise<void> {
+  if (!currentPath) return;
+  setStatus('Saving…');
+  const res = await fetch('/api/file', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: currentPath, content: view.state.doc.toString() }),
+  });
+  if (res.ok) {
+    const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    setStatus('Saved ' + t, true);
+  } else {
+    setStatus('Save failed');
+  }
+}
+
+function scheduleSave(): void {
+  if (saveTimer) clearTimeout(saveTimer);
+  setStatus('Editing…');
+  saveTimer = setTimeout(() => void save(), 700);
+}
+
+// --- New note / folder ----------------------------------------------------
+(document.getElementById('new-note') as HTMLButtonElement).addEventListener('click', async () => {
+  const name = prompt('New note name (you can include a folder, e.g. Work/Ideas):');
+  if (!name) return;
+  const res = await fetch('/api/note', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: name }),
+  });
+  const data = (await res.json()) as { ok?: boolean; path?: string; error?: string };
+  if (!res.ok || !data.path) {
+    alert(data.error || 'Could not create note.');
+    return;
+  }
+  await loadTree();
+  void openFile(data.path);
+});
+
+(document.getElementById('new-folder') as HTMLButtonElement).addEventListener('click', async () => {
+  const name = prompt('New folder name (nesting allowed, e.g. Work/Projects):');
+  if (!name) return;
+  const res = await fetch('/api/folder', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: name }),
+  });
+  const data = (await res.json()) as { ok?: boolean; error?: string };
+  if (!res.ok) {
+    alert(data.error || 'Could not create folder.');
+    return;
+  }
+  loadTree();
+});
+
+// --- Settings: choose vault folder ----------------------------------------
+async function getVault(): Promise<string> {
+  try {
+    return ((await (await fetch('/api/settings')).json()) as { notesDir?: string }).notesDir ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Prompt for a vault folder and switch to it. Returns true if a vault is set. */
+async function chooseVault(): Promise<boolean> {
+  const current = await getVault();
+  const next = prompt('Vault folder — absolute path (~ for home is allowed):', current);
+  if (next === null) return current !== ''; // cancelled: keep whatever we had
+  const trimmed = next.trim();
+  if (!trimmed || trimmed === current) return current !== '';
+
+  const res = await fetch('/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ notesDir: trimmed }),
+  });
+  const data = (await res.json()) as { ok?: boolean; notesDir?: string; error?: string };
+  if (!res.ok) {
+    alert(data.error || 'Could not change vault.');
+    return current !== '';
+  }
+  // Switched vaults: close the open note and reload the tree from the new one.
+  currentPath = null;
+  currentPathEl.textContent = 'No note open';
+  setDoc('', false);
+  updateLockButton();
+  setStatus('Vault: ' + (data.notesDir ?? ''));
+  await loadTree();
+  return true;
+}
+
+settingsBtn.addEventListener('click', () => void chooseVault());
+
+function showSetupNeeded(): void {
+  currentPathEl.textContent = 'No vault selected';
+  emptyStateEl.textContent = 'Choose a vault folder (⚙, top right) to store your notes.';
+  emptyStateEl.style.display = '';
+}
+
+// --- Boot -----------------------------------------------------------------
+applySidebarState(localStorage.getItem(ZEN_KEY) === '1');
+void (async () => {
+  lockEnabled = await fetchLockEnabled();
+  if (!(await getVault())) {
+    // First run: a vault is required before anything works.
+    showSetupNeeded();
+    const ok = await chooseVault();
+    if (!ok) return; // they cancelled — the ⚙ button lets them try again
+  }
+  await loadTree(); // now aware of lockEnabled, so lock glyphs render
+})();
