@@ -98,8 +98,8 @@ const inkTheme = EditorView.theme(
     '&': { height: '100%', color: 'var(--ink)', backgroundColor: 'var(--bg)' },
     '.cm-scroller': {
       fontFamily: 'var(--mono)',
-      fontSize: '17px',
-      lineHeight: '1.8',
+      fontSize: '16px',
+      lineHeight: '1.7',
       overflowY: 'auto',
       '-webkit-font-smoothing': 'subpixel-antialiased',
     },
@@ -483,6 +483,15 @@ function scheduleSave(): void {
   }
   await loadTree();
   void openFile(data.path);
+});
+
+// Reveal the vault in Finder/Explorer so notes can be renamed or deleted there.
+(document.getElementById('open-folder') as HTMLButtonElement).addEventListener('click', async () => {
+  const res = await fetch('/api/open-folder', { method: 'POST' });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    alert(data.error || 'Could not open the notes folder.');
+  }
 });
 
 (document.getElementById('new-folder') as HTMLButtonElement).addEventListener('click', async () => {

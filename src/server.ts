@@ -4,6 +4,7 @@ import fs from 'fs/promises';
 import fssync from 'fs';
 import crypto from 'crypto';
 import os from 'os';
+import { execFile } from 'child_process';
 
 // Load .env natively (Node 20.12+), no dependency. A missing file is fine.
 try {
@@ -219,6 +220,30 @@ app.post('/api/settings', async (req: Request, res: Response) => {
   } catch (err) {
     return res.status(400).json({ error: 'Could not set vault: ' + (err as Error).message });
   }
+});
+
+// --- Reveal the vault in the OS file manager ------------------------------
+// A local convenience: pop open the notes folder in Finder/Explorer so you can
+// rename, delete, or reorganise notes with the tools you already know. Runs the
+// platform's "open this folder" command on the server (this is a local app).
+app.post('/api/open-folder', (_req: Request, res: Response) => {
+  if (!NOTES_DIR) {
+    return res.status(409).json({ error: 'No vault selected.' });
+  }
+  const platform = process.platform;
+  const [cmd, args]: [string, string[]] =
+    platform === 'darwin'
+      ? ['open', [NOTES_DIR]]
+      : platform === 'win32'
+        ? ['explorer', [NOTES_DIR]]
+        : ['xdg-open', [NOTES_DIR]];
+  execFile(cmd, args, (err) => {
+    // Windows' explorer.exe exits non-zero even on success; ignore that quirk.
+    if (err && platform !== 'win32') {
+      return res.status(500).json({ error: 'Could not open the folder.' });
+    }
+    return res.json({ ok: true });
+  });
 });
 
 // --- Locking (local working aid) ------------------------------------------
