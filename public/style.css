@@ -29,7 +29,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-#app { display: flex; height: 100vh; }
+#app  display: flex; height: 100vh; }
 
 /* --- Sidebar ------------------------------------------------------------ */
 #sidebar {
