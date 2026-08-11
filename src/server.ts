@@ -97,6 +97,8 @@ async function buildTree(absDir: string, relDir = ''): Promise<TreeNode[]> {
 
   for (const entry of entries) {
     if (entry.name.startsWith('.')) continue; // skip hidden
+    // Hide the vault's top-level README from the sidebar listing.
+    if (!relDir && entry.name.toLowerCase() === 'readme.md') continue;
     const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
       folders.push({
