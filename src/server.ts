@@ -155,6 +155,19 @@ app.put('/api/file', async (req: Request, res: Response) => {
   }
 });
 
+// Starter content for a new note: a small YAML frontmatter region carrying the
+// creation date, then the title heading. The date is local (not UTC) so it
+// matches the day the writer actually made the note.
+function newNoteContent(title: string): string {
+  const now = new Date();
+  const date = [
+    now.getFullYear(),
+    String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0'),
+  ].join('-');
+  return `---\ncreated: ${date}\n---\n\n# ${title}\n\n`;
+}
+
 // --- Create a new note ----------------------------------------------------
 app.post('/api/note', async (req: Request, res: Response) => {
   try {
@@ -166,7 +179,7 @@ app.post('/api/note', async (req: Request, res: Response) => {
       return res.status(409).json({ error: 'A note with that name already exists.' });
     }
     await fs.mkdir(path.dirname(abs), { recursive: true });
-    await fs.writeFile(abs, `# ${path.basename(rel, '.md')}\n\n`, 'utf8');
+    await fs.writeFile(abs, newNoteContent(path.basename(rel, '.md')), 'utf8');
     return res.json({ ok: true, path: rel });
   } catch {
     return res.status(400).json({ error: 'Could not create that note.' });

@@ -8,6 +8,20 @@ import {
 } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import {
+  LanguageDescription,
+  LanguageSupport,
+  StreamLanguage,
+  HighlightStyle,
+  syntaxHighlighting,
+} from '@codemirror/language';
+import { tags as t } from '@lezer/highlight';
+import { javascript } from '@codemirror/lang-javascript';
+import { json } from '@codemirror/lang-json';
+import { python } from '@codemirror/lang-python';
+import { html } from '@codemirror/lang-html';
+import { css } from '@codemirror/lang-css';
+import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { livePreview } from './livePreview';
 import { isLocked, setLocked, fetchLockEnabled, verifyPassword } from './lock';
 import { promptPassword } from './modal';
@@ -141,11 +155,57 @@ const inkTheme = EditorView.theme(
       paddingLeft: '1em !important',
       marginLeft: '20px',
     },
+    // A fenced block is a stack of line decorations: side borders on every
+    // line form the container walls, and the first/last lines cap it with a
+    // rounded top and bottom plus a little vertical breathing room.
     '.cm-codeblock': {
       fontFamily: 'var(--mono)',
       fontSize: '0.88em',
+      lineHeight: '1.55',
       background: 'var(--panel)',
       color: 'var(--ink)',
+      borderLeft: '1px solid var(--border)',
+      borderRight: '1px solid var(--border)',
+    },
+    '.cm-codeblock-first': {
+      borderTop: '1px solid var(--border)',
+      borderTopLeftRadius: '7px',
+      borderTopRightRadius: '7px',
+      paddingTop: '0.6em',
+      marginTop: '0.4em',
+    },
+    '.cm-codeblock-last': {
+      borderBottom: '1px solid var(--border)',
+      borderBottomLeftRadius: '7px',
+      borderBottomRightRadius: '7px',
+      paddingBottom: '0.6em',
+      marginBottom: '0.4em',
+    },
+
+    // --- Live Preview: YAML frontmatter (the note's metadata region) ---
+    // A quiet, dimmed box that sits above the title without competing with it.
+    '.cm-frontmatter': {
+      fontFamily: 'var(--mono)',
+      fontSize: '0.82em',
+      lineHeight: '1.5',
+      color: 'var(--ink-dim)',
+      background: 'var(--panel)',
+      borderLeft: '1px solid var(--border)',
+      borderRight: '1px solid var(--border)',
+    },
+    '.cm-frontmatter-first': {
+      borderTop: '1px solid var(--border)',
+      borderTopLeftRadius: '7px',
+      borderTopRightRadius: '7px',
+      paddingTop: '0.45em',
+      marginTop: '0.2em',
+    },
+    '.cm-frontmatter-last': {
+      borderBottom: '1px solid var(--border)',
+      borderBottomLeftRadius: '7px',
+      borderBottomRightRadius: '7px',
+      paddingBottom: '0.45em',
+      marginBottom: '0.9em',
     },
     '.cm-hr': {
       color: 'transparent',
@@ -162,6 +222,43 @@ const inkTheme = EditorView.theme(
   },
   { dark: false }
 );
+
+// Real Lezer parsers for fenced code blocks, keyed by the info string after
+// the ``` fence (```ts, ```bash, …). Each loads lazily the first time a block
+// of that language is seen.
+const codeLanguages = [
+  LanguageDescription.of({
+    name: 'javascript',
+    alias: ['js', 'jsx', 'ts', 'tsx', 'typescript', 'node'],
+    load: async () => javascript({ jsx: true, typescript: true }),
+  }),
+  LanguageDescription.of({ name: 'json', load: async () => json() }),
+  LanguageDescription.of({ name: 'python', alias: ['py'], load: async () => python() }),
+  LanguageDescription.of({ name: 'html', alias: ['xml'], load: async () => html() }),
+  LanguageDescription.of({ name: 'css', load: async () => css() }),
+  LanguageDescription.of({
+    name: 'shell',
+    alias: ['bash', 'sh', 'zsh', 'console', 'shell-session'],
+    load: async () => new LanguageSupport(StreamLanguage.define(shell)),
+  }),
+];
+
+// Syntax colours tuned for the warm-paper code panel: low-saturation, so code
+// reads as calm as the prose around it. Only code-token tags are styled, so
+// the markdown live-preview (headings, emphasis…) is left untouched.
+const paperHighlight = HighlightStyle.define([
+  { tag: [t.comment, t.lineComment, t.blockComment], color: 'var(--ink-dim)', fontStyle: 'italic' },
+  { tag: [t.keyword, t.modifier, t.controlKeyword, t.operatorKeyword, t.moduleKeyword], color: '#9c5c8f' },
+  { tag: [t.string, t.special(t.string), t.regexp], color: '#5f7f43' },
+  { tag: [t.number, t.bool, t.null, t.atom], color: '#b5763f' },
+  { tag: [t.function(t.variableName), t.function(t.propertyName), t.labelName], color: 'var(--accent)' },
+  { tag: [t.typeName, t.className, t.namespace], color: '#a06a3a' },
+  { tag: [t.propertyName, t.attributeName], color: '#4f7a8a' },
+  { tag: [t.tagName, t.angleBracket], color: 'var(--accent)' },
+  { tag: [t.operator, t.punctuation, t.separator, t.bracket, t.derefOperator], color: '#8a8474' },
+  { tag: [t.meta, t.processingInstruction, t.docComment], color: 'var(--ink-dim)' },
+  { tag: t.invalid, color: '#c0392b' },
+]);
 
 function baseExtensions() {
   return [
@@ -186,7 +283,8 @@ function baseExtensions() {
       ...defaultKeymap,
       ...historyKeymap,
     ]),
-    markdown({ base: markdownLanguage, codeLanguages: [] }),
+    markdown({ base: markdownLanguage, codeLanguages }),
+    syntaxHighlighting(paperHighlight),
     livePreview,
     inkTheme,
     EditorView.lineWrapping,

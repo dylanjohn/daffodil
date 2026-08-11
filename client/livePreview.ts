@@ -46,12 +46,43 @@ function buildDecorations(view: EditorView): DecorationSet {
   }
   const lineActive = (pos: number): boolean => activeLines.has(doc.lineAt(pos).number);
 
+  // --- YAML frontmatter: a "---" fenced metadata region at the very top of
+  // the note. Markdown mis-parses it (the opening "---" as a horizontal rule,
+  // the closing "---" as a setext heading over the line above), so we detect
+  // it ourselves, style it as one neat boxed region, and skip the tree's
+  // decorations for any node contained inside it.
+  let frontmatterEnd = 0; // last line number of the block, or 0 if none
+  if (doc.lines >= 2 && doc.line(1).text.trim() === '---') {
+    for (let n = 2; n <= doc.lines && n <= 40; n++) {
+      if (doc.line(n).text.trim() === '---') {
+        frontmatterEnd = n;
+        break;
+      }
+    }
+  }
+  if (frontmatterEnd) {
+    for (let n = 1; n <= frontmatterEnd; n++) {
+      let cls = 'cm-frontmatter';
+      if (n === 1) cls += ' cm-frontmatter-first';
+      if (n === frontmatterEnd) cls += ' cm-frontmatter-last';
+      decos.push(Decoration.line({ class: cls }).range(doc.line(n).from));
+    }
+  }
+
   for (const { from, to } of view.visibleRanges) {
     syntaxTree(state).iterate({
       from,
       to,
       enter: (node) => {
         const name = node.name;
+
+        // Skip anything fully inside the frontmatter region — we style it
+        // ourselves above. (Guard by containment, not just the start line, so
+        // the document root that spans the whole note is never skipped.)
+        if (frontmatterEnd) {
+          const endPos = node.to > node.from ? node.to - 1 : node.to;
+          if (doc.lineAt(endPos).number <= frontmatterEnd) return false;
+        }
 
         // --- Headings: size the whole line; hide the leading "# " off-cursor.
         const level = headingLevel(name);
@@ -125,12 +156,16 @@ function buildDecorations(view: EditorView): DecorationSet {
           return;
         }
 
-        // --- Fenced code: give every line a mono, boxed background.
+        // --- Fenced code: give every line a mono, boxed background, and tag
+        // the first/last lines so the CSS can round the block's corners.
         if (name === 'FencedCode') {
           const first = doc.lineAt(node.from).number;
           const last = doc.lineAt(node.to).number;
           for (let n = first; n <= last; n++) {
-            decos.push(Decoration.line({ class: 'cm-codeblock' }).range(doc.line(n).from));
+            let cls = 'cm-codeblock';
+            if (n === first) cls += ' cm-codeblock-first';
+            if (n === last) cls += ' cm-codeblock-last';
+            decos.push(Decoration.line({ class: cls }).range(doc.line(n).from));
           }
           return;
         }
