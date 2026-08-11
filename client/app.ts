@@ -351,6 +351,8 @@ function renderNodes(nodes: TreeNode[], depth: number): DocumentFragment {
         children.classList.toggle('collapsed');
       });
 
+      makeDraggable(row, node.path);
+      makeDropTarget(row, node.path); // drop *into* this folder
       frag.appendChild(row);
       frag.appendChild(children);
     } else {
@@ -366,10 +368,81 @@ function renderNodes(nodes: TreeNode[], depth: number): DocumentFragment {
         (locked ? '<span class="lock-glyph">🔒</span>' : '');
       (row.querySelector('.label') as HTMLElement).textContent = node.name.replace(/\.md$/i, '');
       row.addEventListener('click', () => void openFile(node.path));
+      makeDraggable(row, node.path);
       frag.appendChild(row);
     }
   }
   return frag;
+}
+
+// --- Drag-and-drop (move notes & folders between folders) -----------------
+// The item being dragged, as a vault-relative path. Set on dragstart, read on
+// drop. A single module-level value is enough — only one drag runs at a time.
+let dragPath: string | null = null;
+
+function makeDraggable(row: HTMLElement, path: string): void {
+  row.draggable = true;
+  row.addEventListener('dragstart', (e) => {
+    dragPath = path;
+    e.dataTransfer?.setData('text/plain', path); // some browsers need a payload
+    row.classList.add('dragging');
+  });
+  row.addEventListener('dragend', () => {
+    dragPath = null;
+    row.classList.remove('dragging');
+    treeEl.querySelectorAll('.drop-target').forEach((el) => el.classList.remove('drop-target'));
+  });
+}
+
+/** Drop `dest` (a folder path, or '' for the vault root) onto `el`. */
+function makeDropTarget(el: HTMLElement, destFolder: string): void {
+  el.addEventListener('dragover', (e) => {
+    if (dragPath === null || !canDrop(dragPath, destFolder)) return;
+    e.preventDefault(); // allow the drop
+    e.stopPropagation(); // a folder row wins over the #tree root behind it
+    el.classList.add('drop-target');
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('drop-target'));
+  el.addEventListener('drop', (e) => {
+    el.classList.remove('drop-target');
+    if (dragPath === null || !canDrop(dragPath, destFolder)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void moveItem(dragPath, destFolder);
+  });
+}
+
+/** Can `src` land in `destFolder`? Blocks no-op moves and folder→own-child. */
+function canDrop(src: string, destFolder: string): boolean {
+  const parent = src.includes('/') ? src.slice(0, src.lastIndexOf('/')) : '';
+  if (parent === destFolder) return false; // already lives there
+  // Prevent dropping a folder into itself or one of its descendants.
+  if (destFolder === src || destFolder.startsWith(src + '/')) return false;
+  return true;
+}
+
+async function moveItem(src: string, destFolder: string): Promise<void> {
+  const name = src.slice(src.lastIndexOf('/') + 1);
+  const to = destFolder ? `${destFolder}/${name}` : name;
+  const res = await fetch('/api/move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: src, to }),
+  });
+  const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!res.ok || !data.ok) {
+    alert(data.error || 'Could not move that item.');
+    return;
+  }
+  // Follow the open note (or a moved ancestor folder) to its new home.
+  if (currentPath === src) {
+    currentPath = to;
+    currentPathEl.textContent = to;
+  } else if (currentPath && currentPath.startsWith(src + '/')) {
+    currentPath = to + currentPath.slice(src.length);
+    currentPathEl.textContent = currentPath;
+  }
+  await loadTree();
 }
 
 // --- Locking --------------------------------------------------------------
@@ -557,6 +630,7 @@ function showSetupNeeded(): void {
 
 // --- Boot -----------------------------------------------------------------
 applySidebarState(localStorage.getItem(ZEN_KEY) === '1');
+makeDropTarget(treeEl, ''); // drop onto the empty sidebar area → vault root
 void (async () => {
   lockEnabled = await fetchLockEnabled();
   if (!(await getVault())) {

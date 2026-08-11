@@ -200,6 +200,32 @@ app.post('/api/folder', async (req: Request, res: Response) => {
   }
 });
 
+// --- Move / rename a note or folder ---------------------------------------
+// Drag-and-drop in the sidebar posts { from, to } as vault-relative paths.
+// `to` is the destination *path* (parent folder + name), not just a folder.
+app.post('/api/move', async (req: Request, res: Response) => {
+  try {
+    const { from, to } = req.body as { from?: string; to?: string };
+    if (!from || !to) return res.status(400).json({ error: 'from and to are required.' });
+    const absFrom = safeResolve(from);
+    const absTo = safeResolve(to);
+    if (absFrom === absTo) return res.json({ ok: true, path: to }); // no-op
+
+    // Refuse to move a folder into itself or one of its own descendants.
+    if (absTo === absFrom || absTo.startsWith(absFrom + path.sep)) {
+      return res.status(400).json({ error: "Can't move a folder into itself." });
+    }
+    if (fssync.existsSync(absTo)) {
+      return res.status(409).json({ error: 'Something with that name is already there.' });
+    }
+    await fs.mkdir(path.dirname(absTo), { recursive: true });
+    await fs.rename(absFrom, absTo);
+    return res.json({ ok: true, path: to });
+  } catch {
+    return res.status(400).json({ error: 'Could not move that item.' });
+  }
+});
+
 // --- Settings: which vault (notes folder) to use --------------------------
 app.get('/api/settings', (_req: Request, res: Response) => {
   res.json({ notesDir: NOTES_DIR });
