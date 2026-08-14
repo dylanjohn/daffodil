@@ -43,6 +43,8 @@ const treeEl = document.getElementById('tree') as HTMLElement;
 const editorHost = document.getElementById('editor') as HTMLElement;
 const emptyStateEl = document.getElementById('empty-state') as HTMLElement;
 const currentPathEl = document.getElementById('current-path') as HTMLElement;
+const editedBadgeEl = document.getElementById('edited-badge') as HTMLElement;
+const titleEl = document.getElementById('note-title') as HTMLInputElement;
 const statusEl = document.getElementById('status') as HTMLElement;
 const lockBtn = document.getElementById('lock-btn') as HTMLButtonElement;
 const appEl = document.getElementById('app') as HTMLElement;
@@ -51,6 +53,8 @@ const settingsBtn = document.getElementById('settings-btn') as HTMLButtonElement
 
 let currentPath: string | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+// Debounces renames driven by edits to the inline title field.
+let titleRenameTimer: ReturnType<typeof setTimeout> | null = null;
 const collapsed = new Set<string>(); // folder paths the user has collapsed
 
 // Locking is a local working aid: `lockEnabled` mirrors whether a workspace
@@ -90,21 +94,23 @@ function setStatus(msg: string, saved = false): void {
 // `editable` is compartmentalised so we can flip it without rebuilding state.
 const editableConf = new Compartment();
 
-// iA Writer-style light "notebook" theme: monospace/duospace body on warm
-// paper, generous line-height, a centered column, and a restrained blue accent.
-// Colors come from CSS vars in style.css. Live Preview classes live here too.
+// Obsidian-style light "notebook" theme: Inter prose (code stays monospace) on
+// warm paper, generous line-height, a centered column, and a restrained blue
+// accent. Colors come from CSS vars in style.css. Live Preview classes live here too.
 const inkTheme = EditorView.theme(
   {
     '&': { height: '100%', color: 'var(--ink)', backgroundColor: 'var(--bg)' },
     '.cm-scroller': {
-      fontFamily: 'var(--mono)',
+      // Prose is Inter (via --ui); code/frontmatter below stay monospace.
+      fontFamily: 'var(--ui)',
       fontSize: '16px',
       lineHeight: '1.7',
       overflowY: 'auto',
       '-webkit-font-smoothing': 'subpixel-antialiased',
     },
     '.cm-content': {
-      padding: '44px 0 64px',
+      padding: '6px 0 64px', // title field sits above and supplies the top space
+
       caretColor: 'var(--accent)',
       maxWidth: '48rem',
       margin: '0 auto',
@@ -322,10 +328,27 @@ async function loadTree(): Promise<void> {
   }
   const nodes = (await res.json()) as TreeNode[];
   treeEl.innerHTML = '';
-  treeEl.appendChild(renderNodes(nodes, 0));
+  treeEl.appendChild(renderNodes(nodes));
 }
 
-function renderNodes(nodes: TreeNode[], depth: number): DocumentFragment {
+// lucide: chevron-down — the folder toggle. It rotates to point right when the
+// folder is collapsed (see CSS). Stroke styling lives in CSS via currentColor.
+const CHEVRON_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+// lucide: trash-2 — the per-note delete button, revealed on row hover.
+const TRASH_SVG =
+  '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+  '<path d="M3 6h18"/>' +
+  '<path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>' +
+  '<path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>' +
+  '<line x1="10" x2="10" y1="11" y2="17"/>' +
+  '<line x1="14" x2="14" y1="11" y2="17"/></svg>';
+
+// Indentation and the vertical guide lines are handled entirely by CSS on the
+// nested `.tree-children` containers (Obsidian-style), so rows no longer carry a
+// depth-based inline padding.
+function renderNodes(nodes: TreeNode[]): DocumentFragment {
   const frag = document.createDocumentFragment();
   for (const node of nodes) {
     if (node.type === 'folder') {
@@ -333,16 +356,14 @@ function renderNodes(nodes: TreeNode[], depth: number): DocumentFragment {
 
       const row = document.createElement('div');
       row.className = 'tree-item tree-folder' + (isCollapsed ? ' collapsed' : '');
-      row.style.paddingLeft = 8 + depth * 14 + 'px';
       row.innerHTML =
-        '<span class="twist">▾</span>' +
-        '<span class="glyph">■</span>' +
+        '<span class="twist" aria-hidden="true">' + CHEVRON_SVG + '</span>' +
         '<span class="label"></span>';
       (row.querySelector('.label') as HTMLElement).textContent = node.name;
 
       const children = document.createElement('div');
       children.className = 'tree-children' + (isCollapsed ? ' collapsed' : '');
-      children.appendChild(renderNodes(node.children, depth + 1));
+      children.appendChild(renderNodes(node.children));
 
       row.addEventListener('click', () => {
         if (collapsed.has(node.path)) collapsed.delete(node.path);
@@ -362,12 +383,17 @@ function renderNodes(nodes: TreeNode[], depth: number): DocumentFragment {
         'tree-item tree-file' +
         (node.path === currentPath ? ' active' : '') +
         (locked ? ' locked' : '');
-      row.style.paddingLeft = 8 + depth * 14 + 'px';
       row.innerHTML =
-        '<span class="glyph">◦</span><span class="label"></span>' +
-        (locked ? '<span class="lock-glyph">🔒</span>' : '');
+        '<span class="label"></span>' +
+        (locked ? '<span class="lock-glyph">🔒</span>' : '') +
+        '<button class="tree-del" type="button" title="Delete note" ' +
+        'aria-label="Delete note">' + TRASH_SVG + '</button>';
       (row.querySelector('.label') as HTMLElement).textContent = node.name.replace(/\.md$/i, '');
       row.addEventListener('click', () => void openFile(node.path));
+      (row.querySelector('.tree-del') as HTMLButtonElement).addEventListener('click', (e) => {
+        e.stopPropagation(); // don't open the note we're deleting
+        void deleteFile(node.path, node.name);
+      });
       makeDraggable(row, node.path);
       frag.appendChild(row);
     }
@@ -508,14 +534,63 @@ async function openFile(relPath: string): Promise<void> {
     setStatus('Could not open note');
     return;
   }
-  const data = (await res.json()) as { path: string; content: string };
+  const data = (await res.json()) as {
+    path: string;
+    content: string;
+    modified: number | null;
+  };
   currentPath = relPath;
   setDoc(data.content, true);
   currentPathEl.textContent = relPath;
+  showTitle(baseName(relPath));
+  setEditedBadge(data.modified);
   setStatus('');
   updateLockButton();
   view.focus();
   loadTree(); // refresh so the active file is highlighted
+}
+
+/** Confirm and delete a note, closing it first if it's the one open. */
+async function deleteFile(relPath: string, name: string): Promise<void> {
+  const pretty = name.replace(/\.md$/i, '');
+  if (!confirm(`Delete “${pretty}”? This can’t be undone.`)) return;
+
+  const res = await fetch('/api/file?path=' + encodeURIComponent(relPath), {
+    method: 'DELETE',
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    setStatus(data.error || 'Could not delete note');
+    return;
+  }
+
+  // If we just deleted the open note, clear the editor back to the empty state.
+  if (currentPath === relPath) {
+    if (saveTimer) clearTimeout(saveTimer); // drop any pending save for it
+    currentPath = null;
+    currentPathEl.textContent = 'No note open';
+    setDoc('', false);
+    editedBadgeEl.hidden = true;
+    titleEl.hidden = true;
+    updateLockButton();
+  }
+  await loadTree();
+  setStatus('Deleted');
+}
+
+/** Show when the note was last edited in the corner badge (hidden if unknown). */
+function setEditedBadge(modified: number | null): void {
+  if (!modified) {
+    editedBadgeEl.hidden = true;
+    return;
+  }
+  const label = new Date(modified).toLocaleDateString([], {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+  editedBadgeEl.textContent = 'Last edited ' + label;
+  editedBadgeEl.hidden = false;
 }
 
 async function save(): Promise<void> {
@@ -529,10 +604,88 @@ async function save(): Promise<void> {
   if (res.ok) {
     const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setStatus('Saved ' + t, true);
+    setEditedBadge(Date.now()); // the save just became the latest edit
   } else {
     setStatus('Save failed');
   }
 }
+
+// --- Inline title field (rename by editing the title, Obsidian-style) --------
+
+/** A note's filename without its folder or `.md` extension. */
+function baseName(relPath: string): string {
+  return relPath.slice(relPath.lastIndexOf('/') + 1).replace(/\.md$/i, '');
+}
+
+/** Turn a title into a safe filename base (no path/OS-illegal characters). */
+function titleToBasename(title: string): string {
+  return title
+    .replace(/[/\\:*?"<>|]/g, ' ') // drop path separators & OS-illegal chars
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 120); // keep filenames to a sane length
+}
+
+/** Show the inline title field with the given name. */
+function showTitle(base: string): void {
+  titleEl.value = base;
+  titleEl.hidden = false;
+}
+
+/** Rename the open note's file to match the title field (same folder). */
+async function renameFromTitle(): Promise<void> {
+  if (!currentPath) return;
+  const curBase = baseName(currentPath);
+  const base = titleToBasename(titleEl.value);
+  if (!base) {
+    titleEl.value = curBase; // empty/invalid title — revert, never delete a name
+    return;
+  }
+  if (base === curBase) {
+    titleEl.value = base; // normalise (e.g. trimmed whitespace), no rename needed
+    return;
+  }
+
+  const slash = currentPath.lastIndexOf('/');
+  const dir = slash === -1 ? '' : currentPath.slice(0, slash + 1);
+  const target = dir + base + '.md';
+
+  const res = await fetch('/api/move', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: currentPath, to: target }),
+  });
+  if (res.ok) {
+    const data = (await res.json()) as { path?: string };
+    currentPath = data.path || target;
+    currentPathEl.textContent = currentPath;
+    titleEl.value = base;
+    await loadTree(); // reflect the new name and keep the active row highlighted
+  } else {
+    // 409 (name taken) or another error: keep the old name, revert the field.
+    titleEl.value = curBase;
+    if (res.status === 409) setStatus('A note with that name already exists');
+  }
+}
+
+// Rename shortly after the user stops typing, and commit immediately on Enter or
+// when the field loses focus.
+titleEl.addEventListener('input', () => {
+  if (titleRenameTimer) clearTimeout(titleRenameTimer);
+  titleRenameTimer = setTimeout(() => void renameFromTitle(), 700);
+});
+titleEl.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (titleRenameTimer) clearTimeout(titleRenameTimer);
+    void renameFromTitle();
+    view.focus(); // drop into the body to start writing
+  }
+});
+titleEl.addEventListener('blur', () => {
+  if (titleRenameTimer) clearTimeout(titleRenameTimer);
+  void renameFromTitle();
+});
 
 function scheduleSave(): void {
   if (saveTimer) clearTimeout(saveTimer);
@@ -542,21 +695,32 @@ function scheduleSave(): void {
 
 // --- New note / folder ----------------------------------------------------
 (document.getElementById('new-note') as HTMLButtonElement).addEventListener('click', async () => {
-  const name = prompt('New note name (you can include a folder, e.g. Work/Ideas):');
-  if (!name) return;
-  const res = await fetch('/api/note', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: name }),
-  });
-  const data = (await res.json()) as { ok?: boolean; path?: string; error?: string };
-  if (!res.ok || !data.path) {
-    alert(data.error || 'Could not create note.');
-    return;
-  }
+  const path = await createUntitledNote();
+  if (!path) return;
   await loadTree();
-  void openFile(data.path);
+  await openFile(path);
+  // Focus the title with "Untitled" selected, so the user just types the name.
+  titleEl.focus();
+  titleEl.select();
 });
+
+/** Create a new note named "Untitled" (or "Untitled 2", …), returning its path. */
+async function createUntitledNote(): Promise<string | null> {
+  for (let i = 0; i < 100; i++) {
+    const name = i === 0 ? 'Untitled' : `Untitled ${i + 1}`;
+    const res = await fetch('/api/note', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: name }),
+    });
+    if (res.ok) return ((await res.json()) as { path?: string }).path ?? null;
+    if (res.status === 409) continue; // that name is taken — try the next one
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    alert(data.error || 'Could not create note.');
+    return null;
+  }
+  return null;
+}
 
 // Reveal the vault in Finder/Explorer so notes can be renamed or deleted there.
 (document.getElementById('open-folder') as HTMLButtonElement).addEventListener('click', async () => {
@@ -614,6 +778,8 @@ async function chooseVault(): Promise<boolean> {
   currentPath = null;
   currentPathEl.textContent = 'No note open';
   setDoc('', false);
+  titleEl.hidden = true;
+  editedBadgeEl.hidden = true;
   updateLockButton();
   setStatus('Vault: ' + (data.notesDir ?? ''));
   await loadTree();
@@ -624,6 +790,8 @@ settingsBtn.addEventListener('click', () => void chooseVault());
 
 function showSetupNeeded(): void {
   currentPathEl.textContent = 'No vault selected';
+  titleEl.hidden = true;
+  editedBadgeEl.hidden = true;
   emptyStateEl.textContent = 'Choose a vault folder (⚙, top right) to store your notes.';
   emptyStateEl.style.display = '';
 }

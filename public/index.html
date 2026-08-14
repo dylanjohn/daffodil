@@ -40,8 +40,11 @@
           </span>
         </header>
         <section id="workspace">
+          <input id="note-title" class="note-title" type="text" spellcheck="false"
+                 autocomplete="off" placeholder="Untitled" aria-label="Note title" hidden />
           <div id="editor" class="editor-host"></div>
           <p id="empty-state" class="empty-state">Select a note, or create one to start writing.</p>
+          <span id="edited-badge" class="edited-badge" hidden></span>
         </section>
       </main>
     </div>

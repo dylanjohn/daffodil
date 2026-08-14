@@ -137,7 +137,10 @@ app.get('/api/file', async (req: Request, res: Response) => {
     const rel = req.query.path as string | undefined;
     const abs = safeResolve(rel);
     const content = await fs.readFile(abs, 'utf8');
-    res.json({ path: rel, content });
+    // Last-modified time from the filesystem, for the "last edited" corner note.
+    const stat = await fs.stat(abs);
+    const modified = stat.mtimeMs ?? null;
+    res.json({ path: rel, content, modified });
   } catch {
     res.status(404).json({ error: 'Could not read that note.' });
   }
@@ -156,17 +159,11 @@ app.put('/api/file', async (req: Request, res: Response) => {
   }
 });
 
-// Starter content for a new note: a small YAML frontmatter region carrying the
-// creation date, then the title heading. The date is local (not UTC) so it
-// matches the day the writer actually made the note.
-function newNoteContent(title: string): string {
-  const now = new Date();
-  const date = [
-    now.getFullYear(),
-    String(now.getMonth() + 1).padStart(2, '0'),
-    String(now.getDate()).padStart(2, '0'),
-  ].join('-');
-  return `---\ncreated: ${date}\n---\n\n# ${title}\n\n`;
+// Starter content for a new note: empty. The title lives in the UI's inline
+// title field (which is the filename), Obsidian-style — not in the body — so a
+// fresh note opens to a blank page ready for writing.
+function newNoteContent(_title: string): string {
+  return '';
 }
 
 // --- Create a new note ----------------------------------------------------
@@ -223,6 +220,24 @@ app.post('/api/move', async (req: Request, res: Response) => {
     return res.json({ ok: true, path: to });
   } catch {
     return res.status(400).json({ error: 'Could not move that item.' });
+  }
+});
+
+// --- Delete a note --------------------------------------------------------
+app.delete('/api/file', async (req: Request, res: Response) => {
+  try {
+    const rel = req.query.path as string | undefined;
+    if (!rel) return res.status(400).json({ error: 'A path is required.' });
+    const abs = safeResolve(rel);
+    const stat = await fs.stat(abs);
+    // This endpoint deletes notes only; folder removal stays a Finder task.
+    if (!stat.isFile()) {
+      return res.status(400).json({ error: 'Only notes can be deleted here.' });
+    }
+    await fs.unlink(abs);
+    return res.json({ ok: true });
+  } catch {
+    return res.status(400).json({ error: 'Could not delete that note.' });
   }
 });
 
