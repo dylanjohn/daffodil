@@ -5,6 +5,13 @@
 All commits to this repository are authored by the maintainer. From now on I
 commit my own code, and commits carry no automated or AI co-author attribution.
 
+A `prepare-commit-msg` hook in `.githooks/` strips any AI co-author trailer as a
+safety net. Enable the repo's hooks locally once:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 ## Commit messages
 
 Daffodil uses [Conventional Commits](https://www.conventionalcommits.org/). Every
