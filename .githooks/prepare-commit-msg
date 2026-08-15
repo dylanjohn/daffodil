@@ -1,0 +1,8 @@
+#!/bin/sh
+# Strip any AI co-author attribution from commit messages.
+# Runs on every commit; edits the message file in place ($1).
+perl -0pi -e '
+  s/\n[ \t]*Co-Authored-By:[^\n]*(Claude|anthropic)[^\n]*//gi;
+  s/\n[ \t]*(\x{1F916} )?Generated with \[?Claude Code[^\n]*//gi;
+  s/\n{3,}/\n\n/g;
+' "$1"
