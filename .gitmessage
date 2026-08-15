@@ -1,0 +1,25 @@
+# <type>(<optional scope>): <subject>   ← max ~50 chars, imperative, no trailing period
+#
+# <blank line>
+# <body: what & why, wrapped at 72 cols. Optional.>
+#
+# <blank line>
+# <footer: BREAKING CHANGE: … / Refs #123. Optional.>
+#
+# ── Types ───────────────────────────────────────────────────────────
+#   feat      A new feature
+#   fix       A bug fix
+#   docs      Documentation only
+#   style     Formatting; no code-behavior change
+#   refactor  Code change that neither fixes a bug nor adds a feature
+#   perf      A performance improvement
+#   test      Adding or fixing tests
+#   build     Build system, bundling, or dependency changes
+#   chore     Tooling / housekeeping that doesn't touch src
+# ── Scope (optional) ─────────────────────────────────────────────────
+#   e.g. server, client, preview, sidebar, git
+# ── Examples ─────────────────────────────────────────────────────────
+#   feat(sidebar): nest folders via drag and drop
+#   fix(git): keep local commit when push fails
+#   docs: document the commit convention
+# ─────────────────────────────────────────────────────────────────────
