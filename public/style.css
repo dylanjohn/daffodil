@@ -87,6 +87,24 @@ body {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+/* Commit button shows a dot when the vault has uncommitted changes. */
+#commit {
+  position: relative;
+}
+#commit.dirty {
+  border-color: var(--accent-dim);
+  color: var(--ink-bright);
+}
+#commit.dirty::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
 
 #tree {
   flex: 1;

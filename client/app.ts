@@ -55,7 +55,26 @@ let currentPath: string | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 // Debounces renames driven by edits to the inline title field.
 let titleRenameTimer: ReturnType<typeof setTimeout> | null = null;
-const collapsed = new Set<string>(); // folder paths the user has collapsed
+// Folder paths the user has collapsed. Persisted to localStorage so the tree
+// keeps its open/closed shape across page reloads (like the sidebar state does).
+const COLLAPSED_KEY = 'daffodil:collapsed-folders';
+function loadCollapsed(): Set<string> {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY);
+    if (raw) return new Set(JSON.parse(raw) as string[]);
+  } catch {
+    /* corrupt or unavailable storage — start fresh */
+  }
+  return new Set<string>();
+}
+const collapsed = loadCollapsed();
+function saveCollapsed(): void {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...collapsed]));
+  } catch {
+    /* private mode / quota — persistence is a nicety, ignore */
+  }
+}
 
 // Locking is a local working aid: `lockEnabled` mirrors whether a workspace
 // password is set in .env, and `sessionUnlocked` remembers that we've entered
@@ -327,8 +346,33 @@ async function loadTree(): Promise<void> {
     return;
   }
   const nodes = (await res.json()) as TreeNode[];
+  pruneCollapsed(nodes); // drop remembered folders that no longer exist
   treeEl.innerHTML = '';
   treeEl.appendChild(renderNodes(nodes));
+}
+
+// Keep the persisted `collapsed` set honest: after a folder is renamed, moved,
+// or deleted its old path lingers and does nothing useful, so remove any entry
+// that isn't a real folder in the current tree.
+function pruneCollapsed(nodes: TreeNode[]): void {
+  const existing = new Set<string>();
+  const walk = (list: TreeNode[]): void => {
+    for (const n of list) {
+      if (n.type === 'folder') {
+        existing.add(n.path);
+        walk(n.children);
+      }
+    }
+  };
+  walk(nodes);
+  let changed = false;
+  for (const p of collapsed) {
+    if (!existing.has(p)) {
+      collapsed.delete(p);
+      changed = true;
+    }
+  }
+  if (changed) saveCollapsed();
 }
 
 // lucide: chevron-down — the folder toggle. It rotates to point right when the
@@ -368,6 +412,7 @@ function renderNodes(nodes: TreeNode[]): DocumentFragment {
       row.addEventListener('click', () => {
         if (collapsed.has(node.path)) collapsed.delete(node.path);
         else collapsed.add(node.path);
+        saveCollapsed();
         row.classList.toggle('collapsed');
         children.classList.toggle('collapsed');
       });
@@ -605,6 +650,7 @@ async function save(): Promise<void> {
     const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     setStatus('Saved ' + t, true);
     setEditedBadge(Date.now()); // the save just became the latest edit
+    void refreshGitStatus(); // a save dirties the tree — show the commit dot
   } else {
     setStatus('Save failed');
   }
@@ -731,6 +777,63 @@ async function createUntitledNote(): Promise<string | null> {
   }
 });
 
+// Reflect uncommitted changes on the Commit button: a dot when the working tree
+// is dirty, plus a tooltip with the count. Cheap enough to call after any save
+// and on a slow poll (to catch edits made outside the app, e.g. in Finder).
+const commitBtn = document.getElementById('commit') as HTMLButtonElement;
+async function refreshGitStatus(): Promise<void> {
+  try {
+    const data = (await (await fetch('/api/git-status')).json()) as {
+      repo?: boolean;
+      dirty?: boolean;
+      count?: number;
+    };
+    const dirty = data.repo === true && data.dirty === true;
+    commitBtn.classList.toggle('dirty', dirty);
+    const n = data.count ?? 0;
+    commitBtn.title = !data.repo
+      ? 'Commit and push notes to git'
+      : dirty
+        ? `Commit and push — ${n} uncommitted change${n === 1 ? '' : 's'}`
+        : 'Commit and push — nothing to commit';
+  } catch {
+    /* status is a nicety; ignore failures */
+  }
+}
+
+// Commit (and push) the whole vault to git — the terminal `git add/commit/push`
+// without leaving the app. The server does the work; here we just ask for a
+// message and report back through the status line.
+(document.getElementById('commit') as HTMLButtonElement).addEventListener('click', async () => {
+  const stamp = new Date().toLocaleString();
+  const message = prompt('Commit message:', `Notes update — ${stamp}`);
+  if (message === null) return; // cancelled
+  setStatus('Committing…');
+  try {
+    const res = await fetch('/api/commit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      pushed?: boolean;
+      message?: string;
+      error?: string;
+    };
+    if (!res.ok) {
+      setStatus('Commit failed');
+      alert(data.error || 'Could not commit.');
+      return;
+    }
+    setStatus(data.message || 'Committed', data.pushed === true);
+    void refreshGitStatus(); // clears the dot once the tree is clean
+  } catch {
+    setStatus('Commit failed');
+    alert('Could not reach the server to commit.');
+  }
+});
+
 (document.getElementById('new-folder') as HTMLButtonElement).addEventListener('click', async () => {
   const name = prompt('New folder name (nesting allowed, e.g. Work/Projects):');
   if (!name) return;
@@ -808,4 +911,7 @@ void (async () => {
     if (!ok) return; // they cancelled — the ⚙ button lets them try again
   }
   await loadTree(); // now aware of lockEnabled, so lock glyphs render
+  void refreshGitStatus();
+  // Slow poll catches changes made outside the app (e.g. edits in Finder).
+  setInterval(() => void refreshGitStatus(), 20000);
 })();

@@ -5,6 +5,9 @@ import fssync from 'fs';
 import crypto from 'crypto';
 import os from 'os';
 import { execFile } from 'child_process';
+import { promisify } from 'util';
+
+const execFileAsync = promisify(execFile);
 
 // Load .env natively (Node 20.12+), no dependency. A missing file is fine.
 try {
@@ -285,6 +288,83 @@ app.post('/api/open-folder', (_req: Request, res: Response) => {
     }
     return res.json({ ok: true });
   });
+});
+
+// --- Commit notes to git --------------------------------------------------
+// The vault is a git repo. This stages everything, commits, and pushes — the
+// same `git add -A && git commit && git push` you'd type in a terminal, run
+// on the server (this is a local app). Push is best-effort: a failed push
+// still reports that the commit landed locally, so nothing is silently lost.
+function gitErrText(err: unknown): string {
+  const e = err as { stderr?: string; message?: string };
+  return (e.stderr || e.message || String(err)).trim();
+}
+
+// Cheap "are there uncommitted changes?" check for the Commit button's badge.
+// `git status --porcelain` prints one line per changed/untracked path; empty
+// output means the working tree is clean.
+app.get('/api/git-status', async (_req: Request, res: Response) => {
+  if (!NOTES_DIR) return res.json({ repo: false, dirty: false, count: 0 });
+  const dir = NOTES_DIR;
+  try {
+    await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: dir });
+  } catch {
+    return res.json({ repo: false, dirty: false, count: 0 });
+  }
+  try {
+    const { stdout } = await execFileAsync('git', ['status', '--porcelain'], { cwd: dir });
+    const count = stdout.split('\n').filter((line) => line.trim() !== '').length;
+    return res.json({ repo: true, dirty: count > 0, count });
+  } catch {
+    return res.json({ repo: true, dirty: false, count: 0 });
+  }
+});
+
+app.post('/api/commit', async (req: Request, res: Response) => {
+  if (!NOTES_DIR) {
+    return res.status(409).json({ error: 'No vault selected.' });
+  }
+  const dir = NOTES_DIR;
+  const message =
+    String((req.body as { message?: string }).message ?? '').trim() ||
+    `Notes update ${new Date().toISOString()}`;
+  const git = (args: string[]) => execFileAsync('git', args, { cwd: dir });
+
+  // Confirm the vault is a git repo first, for a clear error rather than a raw one.
+  try {
+    await git(['rev-parse', '--is-inside-work-tree']);
+  } catch {
+    return res.status(400).json({ error: "This notes folder isn't a git repository." });
+  }
+
+  try {
+    await git(['add', '-A']);
+    // `diff --cached --quiet` exits 0 when nothing is staged — i.e. nothing to commit.
+    let hasChanges = false;
+    try {
+      await git(['diff', '--cached', '--quiet']);
+    } catch {
+      hasChanges = true; // non-zero exit means there ARE staged changes
+    }
+    if (!hasChanges) {
+      return res.json({ ok: true, committed: false, message: 'Nothing to commit.' });
+    }
+    await git(['commit', '-m', message]);
+  } catch (err) {
+    return res.status(500).json({ error: 'Commit failed: ' + gitErrText(err) });
+  }
+
+  try {
+    await git(['push']);
+  } catch (err) {
+    return res.json({
+      ok: true,
+      committed: true,
+      pushed: false,
+      message: 'Committed locally — push failed: ' + gitErrText(err),
+    });
+  }
+  return res.json({ ok: true, committed: true, pushed: true, message: 'Committed and pushed.' });
 });
 
 // --- Locking (local working aid) ------------------------------------------
