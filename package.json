@@ -2,6 +2,16 @@
   "name": "daffodil",
   "version": "1.0.0",
   "description": "Daffodil — a tiny local markdown notes app in TypeScript: folder sidebar, Obsidian-style live preview, plain .md files.",
+  "keywords": [
+    "markdown",
+    "notes",
+    "editor",
+    "codemirror",
+    "typescript",
+    "local-first"
+  ],
+  "author": "Dylan P.",
+  "license": "MIT",
   "main": "dist/server.js",
   "scripts": {
     "build": "npm run build:server && npm run build:client",
