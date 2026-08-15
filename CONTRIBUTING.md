@@ -1,5 +1,10 @@
 # Contributing to Daffodil
 
+## Authorship
+
+All commits to this repository are authored by the maintainer. From now on I
+commit my own code, and commits carry no automated or AI co-author attribution.
+
 ## Commit messages
 
 Daffodil uses [Conventional Commits](https://www.conventionalcommits.org/). Every
