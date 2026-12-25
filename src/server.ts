@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs/promises';
 import fssync from 'fs';
@@ -68,6 +68,21 @@ if (NOTES_DIR && !fssync.existsSync(NOTES_DIR)) {
 }
 
 const app = express();
+
+// The API has no login, so only this machine's own pages may use it. Checking
+// Host blocks DNS rebinding; checking Origin blocks requests from other sites.
+const LOCAL_URLS = ['localhost', '127.0.0.1'].map((h) => new URL(`http://${h}:${PORT}`));
+const ALLOWED_HOSTS = new Set(LOCAL_URLS.map((u) => u.host));
+const ALLOWED_ORIGINS = new Set(LOCAL_URLS.map((u) => u.origin));
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const { host, origin } = req.headers;
+  if (!host || !ALLOWED_HOSTS.has(host) || (origin && !ALLOWED_ORIGINS.has(origin))) {
+    return res.status(403).json({ error: 'Forbidden.' });
+  }
+  return next();
+});
+
 app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
@@ -383,7 +398,7 @@ app.post('/api/verify-password', (req: Request, res: Response) => {
   return res.json({ ok: crypto.timingSafeEqual(a, b) });
 });
 
-app.listen(PORT, () => {
+app.listen(PORT, '127.0.0.1', () => {
   console.log(`\n  Daffodil is running.`);
   console.log(`  Notes folder: ${NOTES_DIR ?? '(none yet — choose a vault in the app)'}`);
   console.log(`  Open: http://localhost:${PORT}\n`);
